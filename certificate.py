@@ -60,10 +60,15 @@ def widen(lo, hi):
 
 
 def imul(lo_a, hi_a, lo_b, hi_b):
-    """Interval product with outward rounding (general intervals)."""
+    """Interval product with outward rounding (general intervals).
+
+    The enclosure is min/max of the four corner products. No zero clamp: a product of
+    factors that do not span zero must not be forced to contain 0 (that would destroy
+    the enclosure's tightness, e.g. a point*point product stays a point).
+    """
     p = np.stack([lo_a * lo_b, lo_a * hi_b, hi_a * lo_b, hi_a * hi_b])
-    lo = np.minimum(p.min(axis=0), 0.0)
-    hi = np.maximum(p.max(axis=0), 0.0)
+    lo = p.min(axis=0)
+    hi = p.max(axis=0)
     return widen(lo, hi)
 
 
@@ -87,8 +92,9 @@ def cos_sin_bounds(th_lo, th_hi):
     k = np.ceil(th_lo / pi)
     hit_cos = (~full) & (k * pi <= th_hi)
     even = (k % 2.0) == 0.0
-    c_lo = np.where(hit_cos & even, -1.0, c1)
-    c_hi = np.where(hit_cos & ~even, 1.0, c2)
+    # at k*pi cos is +1 when k is even (a maximum) and -1 when k is odd (a minimum)
+    c_lo = np.where(hit_cos & ~even, -1.0, c1)
+    c_hi = np.where(hit_cos & even, 1.0, c2)
     k2 = np.ceil((th_lo - pi / 2.0) / pi)
     hit_sin = (~full) & (k2 * pi <= th_hi - pi / 2.0)
     even2 = (k2 % 2.0) == 0.0

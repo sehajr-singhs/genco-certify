@@ -1,3 +1,9 @@
 data/
 __pycache__/
 *.pyc
+TASK.md
+RESULT.md
+.venv/
+*.aux
+*.log
+*.out

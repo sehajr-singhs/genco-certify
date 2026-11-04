@@ -105,7 +105,8 @@ for k, s in enumerate(scen):
         "raw_mae_vm": float(np.mean(np.abs(Vm_p - Vm_t))), "raw_max_err_vm": float(np.max(np.abs(Vm_p - Vm_t))),
         "raw_mae_va_deg": float(np.degrees(np.mean(np.abs(np.angle(np.exp(1j * (Va_p - Va_t))))))),
         "dist_vm": res.get("dist_vm"), "dist_va_deg": res.get("dist_va_deg"),
-        "solution_vs_gt_vm": sol_vs_gt, "false_certify": false_cert,
+        "solution_vs_gt_vm": sol_vs_gt,
+        "flat_vs_gt_vm": float(np.max(np.abs(Vm_f - Vm_t))) if conv_f else None, "false_certify": false_cert,
     })
     if k % 10 == 0:
         print(k, s, res["verdict"], res["reason"], f"gt_mis={gt_mis:.1e} it={res['nr_iterations']}/{it_f} "

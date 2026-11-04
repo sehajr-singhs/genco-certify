@@ -60,6 +60,22 @@ def _mismatch(net, V):
     return np.concatenate([dP[net.pv | net.pq], dQ[net.pq]]), S
 
 
+def jacobian(net, V):
+    """Power-flow Jacobian block [dP/dVa, dP/dVm; dQ/dVa, dQ/dVm] over the unknown state
+    (angles of PV/PQ buses, then magnitudes of PQ buses), as in newton(). """
+    pvpq = np.where(net.pv | net.pq)[0]
+    pq = np.where(net.pq)[0]
+    Ibus = net.Y @ V
+    dV = sp.diags(V)
+    dI = sp.diags(Ibus)
+    dVn = sp.diags(V / np.abs(V))
+    dS_dVa = 1j * dV @ np.conj(dI - net.Y @ dV)
+    dS_dVm = dV @ np.conj(net.Y @ dVn) + np.conj(dI) @ dVn
+    J = sp.bmat([[dS_dVa[pvpq][:, pvpq].real, dS_dVm[pvpq][:, pq].real],
+                 [dS_dVa[pq][:, pvpq].imag, dS_dVm[pq][:, pq].imag]], format="csc")
+    return J
+
+
 def newton(net, Vm0, Va0, st=Settings()):
     """Polar Newton-Raphson. Returns (converged, iterations, Vm, Va, S, final mismatch)."""
     Vm = Vm0.astype(float).copy()
@@ -72,17 +88,7 @@ def newton(net, Vm0, Va0, st=Settings()):
     F, S = _mismatch(net, V)
     it = 0
     while np.max(np.abs(F)) > st.tol_mismatch and it < st.max_iter:
-        Ibus = net.Y @ V
-        dV = sp.diags(V)
-        dI = sp.diags(Ibus)
-        dVn = sp.diags(V / np.abs(V))
-        dS_dVa = 1j * dV @ np.conj(dI - net.Y @ dV)
-        dS_dVm = dV @ np.conj(net.Y @ dVn) + np.conj(dI) @ dVn
-        J11 = dS_dVa[pvpq][:, pvpq].real
-        J12 = dS_dVm[pvpq][:, pq].real
-        J21 = dS_dVa[pq][:, pvpq].imag
-        J22 = dS_dVm[pq][:, pq].imag
-        J = sp.bmat([[J11, J12], [J21, J22]], format="csc")
+        J = jacobian(net, V)
         try:
             dx = spla.spsolve(J, -F)
         except Exception:

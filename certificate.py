@@ -490,6 +490,76 @@ def kantorovich_certify(net, Vm_pred, Va_pred, st=Settings(), cs=CertSettings())
     return out, None
 
 
+def one_step_certify(net, Vm_pred, Va_pred, st=Settings(), cs=CertSettings()):
+    """One-step Krawczyk interval certificate evaluated once at the prediction.
+
+    This is the core deliverable: a single Jacobian factorization, one interval
+    box evaluation, and a validated linear solve. No iterative box-map sweeps.
+
+    Returns (out, box). out has verdict CERTIFIED or REJECTED with a reason,
+    the certified radius (max deviation of the certified box from the prediction),
+    box diagnostics, and limit margins. box is a dict with per-bus bounds
+    (vm_lo, vm_hi, th_lo, th_hi) for audits, or None on rejection.
+    """
+    setp = net.pv | net.ref
+    Vm0 = np.asarray(Vm_pred, dtype=float).copy()
+    Va0 = np.asarray(Va_pred, dtype=float).copy()
+    Vm0[setp] = net.Vm_set[setp]
+    Va0[net.ref] = net.Va_ref
+    pvpq_idx = np.where(net.pv | net.pq)[0]
+    pq_idx = np.where(net.pq)[0]
+    m = pvpq_idx.size + pq_idx.size
+    out = {"m_vars": int(m)}
+    box = None
+
+    V0 = Vm0 * np.exp(1j * Va0)
+    S0 = V0 * np.conj(net.Y @ V0)
+    F0 = np.concatenate([(S0.real - net.P_spec)[pvpq_idx], (S0.imag - net.Q_spec)[pq_idx]])
+    out["f0_mismatch"] = float(np.max(np.abs(F0)))
+    if not np.all(np.isfinite(F0)):
+        out.update(verdict="REJECTED", reason="non_finite_residual", rho=float("nan"))
+        return out, box
+    try:
+        lu = spla.splu(jacobian(net, V0), options={"Equil": False})
+    except Exception:
+        out.update(verdict="REJECTED", reason="no_factorization", rho=float("nan"))
+        return out, box
+    s0 = lu.solve(-F0)
+    if not np.all(np.isfinite(s0)):
+        out.update(verdict="REJECTED", reason="no_factorization", rho=float("nan"))
+        return out, box
+    eta = float(np.max(np.abs(s0)))
+    out["newton_step"] = eta
+    # Single iteration: one box with radius = max(eta, radius_floor)
+    rho = max(eta, cs.radius_floor)
+    lo = np.full(m, -rho)
+    hi = np.full(m, rho)
+    cbox = cbox_from_box(net, Vm0, Va0, lo, hi, pvpq_idx, pq_idx)
+    res = residual_interval(net, cbox[4], cbox[5], cbox[6], cbox[7])
+    w_lo = np.concatenate([res[0][pvpq_idx], res[2][pq_idx]])
+    w_hi = np.concatenate([res[1][pvpq_idx], res[3][pq_idx]])
+    vlu = ValidatedLU(lu, m)
+    z_lo, z_hi = vlu.solve(w_lo, w_hi)
+    t_lo, t_hi = isub(lo, hi, z_lo, z_hi)
+    included = np.all(t_hi < hi) and np.all(t_lo > lo)
+    if included:
+        rho_final = float(np.max(np.maximum(-lo.min(), hi.max())))
+        cbox = cbox_from_box(net, Vm0, Va0, lo, hi, pvpq_idx, pq_idx)
+        res = residual_interval(net, cbox[4], cbox[5], cbox[6], cbox[7])
+        lim = limits_interval(net, cbox[0], cbox[1], cbox[4], cbox[5], cbox[6], cbox[7],
+                              res[10], res[11], st)
+        out.update(rho=rho_final, limits=lim, box_width=float(np.max(hi - lo)),
+                   newton_step=eta, inclusion_sweep=1)
+        box = {"vm_lo": cbox[0], "vm_hi": cbox[1], "th_lo": cbox[2], "th_hi": cbox[3],
+               "var_lo": lo, "var_hi": hi, "pvpq_idx": pvpq_idx, "pq_idx": pq_idx}
+        if not lim["ok"]:
+            out.update(verdict="REJECTED", reason="limit_violated_in_radius")
+            return out, box
+        out.update(verdict="CERTIFIED", reason="")
+        return out, box
+    out.update(verdict="REJECTED", reason="no_inclusion", rho=float("nan"))
+    return out, None
+
 def box_contains(box, Vm_true, Va_true):
     """Audit helper: does the final certified box contain the stored solution?
 

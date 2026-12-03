@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Certify or Reject: Checking a Grid Foundation Model</title>
-<meta name="description" content="An AC Newton-Raphson check that certifies or rejects GENCO&#x27;s power-flow predictions, audited against ground truth.">
+<meta name="description" content="An AC Newton-Raphson check that certifies or rejects GENCO&#x27;s post-outage predictions, audited against ground truth.">
 <style>
 @font-face { font-family: Heros; src: url(assets/texgyreheros-regular.otf); }
 @font-face { font-family: Heros; font-weight: bold; src: url(assets/texgyreheros-bold.otf); }
@@ -42,35 +42,55 @@ footer a { color: var(--mute); }
 <div class="wrap">
 <header>
   <h1>Certify or Reject: Checking a Grid Foundation Model</h1>
-  <p class="sub">An AC check for GENCO's N-1 power-flow predictions on the Texas 2,000-bus grid</p>
+  <p class="sub">An AC check that decides when GENCO's N-1 power-flow predictions can be used</p>
   <p class="authors"><a href="https://sehajr-singhs.github.io/">Sehaj Randhir Singh</a></p>
   <p class="aff">Queens High School for the Sciences at York College</p>
   <p class="venue">Open-source check for OpenGridFM's GENCO, 2026</p>
-  <div class="btns"><a href="https://github.com/sehajr-singhs/genco-certify/blob/main/slides/GENCO-certify-or-reject.pdf">Slides</a><a class="ghost" href="https://github.com/sehajr-singhs/genco-certify">Code</a></div>
+  <div class="btns"><a href="https://github.com/sehajr-singhs/genco-certify/blob/master/slides/GENCO-certify-or-reject.pdf">Slides</a><a class="ghost" href="https://github.com/sehajr-singhs/genco-certify">Code</a></div>
 </header>
 
-<figure><img src="assets/f_verdicts.png" alt="609 certified, 216 rejected because the true state breaks a limit, 164 rejected as too far, 0 false certifies."><figcaption>989 N-1 scenarios from the public GENCO release. Every certified verdict was audited against the published ground truth: no false certifies.</figcaption></figure>
+<figure><img src="assets/f_verdicts.png" alt="609 certified, 216 rejected because the true state breaks a limit, 164 rejected as too far, 0 false certifies."><figcaption>989 N-1 scenarios on the synthetic Texas 2,000-bus grid from the public GENCO release. Every certified verdict was audited against the published ground truth: no false certifies.</figcaption></figure>
 
 <section>
   <h2>Summary</h2>
-  <p>GENCO is a grid foundation model that predicts the grid's state after an outage. A fast prediction is only useful if something can say when it's right. This check starts an AC Newton-Raphson solve from the prediction and certifies it only if the solver lands within 0.01 p.u. and 1&deg; of it, at a point that satisfies every voltage, line and generator reactive limit. Otherwise it rejects the case, says why, and sends it to a full study.</p>
-  <p>Nothing is retrained. It runs on GENCO's published predictions for the synthetic Texas 2,000-bus grid.</p>
+  <p>GENCO is a grid foundation model from the OpenGridFM project that predicts the grid's state after an outage, in milliseconds. An operator can only act on that if something says when the prediction is right. A learned model can't say that about itself, so this check uses physics: start an exact AC power-flow solve from the prediction, and certify the prediction only if the solver confirms it and the confirmed state is inside every limit. Everything else is rejected with a reason and goes to the normal study.</p>
+  <p>Nothing is retrained, and the check is model-agnostic: it runs on GENCO's published predictions and would run on any other model's. It has been proposed to the OpenGridFM maintainers at IBM Research and Hydro-Qu&eacute;bec as a feasibility-certification module for the GridFM framework.</p>
   <div class="stats"><div class="stat"><b>609 / 989</b><span>N-1 predictions certified</span></div><div class="stat"><b>0</b><span>false certifies in the audit</span></div><div class="stat"><b>288 / 288</b><span>limit-violating true states rejected</span></div><div class="stat"><b>2 vs 4</b><span>median Newton iterations, warm vs flat start</span></div></div>
 </section>
 
 <section>
+  <h2>The check, step by step</h2>
+  <figure><img src="assets/d_pipeline.png" alt="Pipeline: GENCO prediction, Newton solve, distance test, limits test, certified or rejected, offline audit."></figure><p><b>1. Solve from the prediction.</b> Fix the generator and reference voltage magnitudes and the reference angle, then run polar Newton-Raphson starting from GENCO's voltages and angles. Converged means a mismatch below 10<sup>-8</sup> pu within 15 iterations.</p>
+  <p><b>2. Distance.</b> The converged point has to be within 0.01 pu and 1&deg; of the prediction at every bus. If it isn't, the prediction didn't identify the solution, even if it was close on average.</p>
+  <p><b>3. Limits.</b> At the converged point: bus voltage bounds, line apparent-power ratings at both ends, and generator reactive limits (aggregated per bus).</p>
+  <p><b>4. Verdict.</b> Certified only if 1 to 3 pass. A rejection says which step failed.</p>
+  <p><b>5. Audit.</b> Offline, every certified verdict is compared with the published ground truth. A false certify would be a certified case whose true solution differs from the converged point or breaks a limit. There were none.</p>
+</section>
+<section>
+  <h2>Where the solve landed</h2>
+  <figure><img src="assets/f_distance.png" alt="Scatter of largest voltage and angle gaps between solution and prediction, by verdict."><figcaption>Each point is one scenario: how far the exact solution ended up from GENCO's prediction. Certified cases sit inside both tolerances; most rejections that pass the distance test are cases whose true state breaks a limit.</figcaption></figure><p>GENCO's raw predictions are accurate on average (mean voltage error 1.2&times;10<sup>-4</sup> pu, mean angle error 0.25&deg;), but averages are not what an operator needs. The check works case by case, and the cases it rejects are spread across the whole cloud, not just the far corner.</p>
+</section>
+<section>
   <h2>Why solve first, then check</h2>
-  <p>Checked as-is, 907 of 989 raw predictions fail a limit check, against 288 of 989 true states. Most of the gap is generator reactive limits, because reactive power recovered from an approximate state is very sensitive to small voltage errors. Solving from the prediction removes that noise.</p><figure><img src="assets/v2_raw_vs_true.png" alt="Limit failures of raw predictions versus true states."></figure>
+  <p>Checked as-is, 907 of 989 raw predictions fail a limit check, against 288 of 989 true states. Most of the gap is generator reactive limits, because reactive power recovered from an approximate state is very sensitive to small voltage errors. Solving from the prediction removes that noise, and the result is a state that satisfies the power-flow equations exactly.</p><figure><img src="assets/v2_raw_vs_true.png" alt="Limit failures of raw predictions versus true states."></figure>
 </section>
 <section>
   <h2>The tolerance is a choice</h2>
-  <p>Most rejections for distance come from the 0.01 p.u. / 1&deg; rule. Doubling it raises the certified share from 62% to 71%, where it levels off at the share of feasible scenarios. On this data, whenever Newton converged it converged to the true solution, so loosening the rule added no wrong answers. That may not carry to the harder N-k splits.</p><figure><img src="assets/v2_tolerance.png" alt="Certified share versus distance tolerance."></figure>
+  <p>Most distance rejections come from the 0.01 pu / 1&deg; rule. Doubling it raises the certified share from 62% to 71%, where it levels off at the share of feasible scenarios. On this data, whenever Newton converged it converged to the true solution, so loosening the rule added no wrong answers. That may not carry to the harder N-k splits, which is why the audit runs every time.</p><figure><img src="assets/v2_tolerance.png" alt="Certified share versus distance tolerance."></figure>
+</section>
+<section>
+  <h2>Cost</h2>
+  <figure><img src="assets/f_iterations.png" alt="Histogram of Newton iterations from GENCO&#x27;s start versus a flat start."></figure><p>Starting from GENCO takes a median of 2 Newton iterations against 4 from a flat start, 66 ms against 121 ms per scenario on one CPU thread. So the prediction pays for its own check: the certified answer is the exact solution, reached faster than without the model.</p>
+</section>
+<section>
+  <h2>Results</h2>
+  <table><tr><th></th><th>Scenarios</th></tr><tr><td>Certified</td><td>609 (62%)</td></tr><tr><td>Rejected: the true N-1 state violates a limit</td><td>216</td></tr><tr><td>Rejected: more than 0.01 pu / 1&deg; from the true solution</td><td>164</td></tr><tr><td><b>False certifies</b></td><td><b>0</b></td></tr></table>
 </section>
 <section>
   <h2>What this doesn't show yet</h2>
-  <p>989 of 8,823 N-1 scenarios, and none of the N-2 to N-20 splits. Generator reactive limits are aggregated per bus and angle-difference limits aren't checked yet. It isn't integrated into gridfm-graphkit yet; it runs on saved predictions.</p>
+  <p>989 of the 8,823 N-1 scenarios in the split, and none of the N-2 to N-20 splits (same pipeline, not run yet). Generator reactive limits are aggregated per bus and angle-difference limits aren't checked. It runs on saved predictions, not yet inside gridfm-graphkit. Next: the rest of the N-1 split and the N-k splits, a thin adapter so <code>gridfm_graphkit predict</code> output comes back with a verdict, a reason and a margin per scenario, and per-generator limits.</p>
 </section>
 
-<footer>Data: the public GENCO release on Hugging Face (gridfm/genco-pf-contingency). Every verdict is reproducible from the repository.</footer>
+<footer>Data: the public GENCO release on Hugging Face (gridfm/genco-pf-contingency). Every verdict and figure is reproducible from the repository's per-scenario results.</footer>
 </div>
 </body></html>

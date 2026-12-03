@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Certify or Reject: Checking a Grid Foundation Model</title>
+<meta name="description" content="An AC Newton-Raphson check that certifies or rejects GENCO&#x27;s power-flow predictions, audited against ground truth.">
+<style>
+@font-face { font-family: Heros; src: url(assets/texgyreheros-regular.otf); }
+@font-face { font-family: Heros; font-weight: bold; src: url(assets/texgyreheros-bold.otf); }
+@font-face { font-family: Heros; font-style: italic; src: url(assets/texgyreheros-italic.otf); }
+:root { --ink:#111; --mute:#555; --line:#ddd; --soft:#f4f4f4; --bg:#fff; }
+* { box-sizing: border-box; }
+body { margin:0; background:var(--bg); color:var(--ink); font-family: Heros, Helvetica, Arial, sans-serif; line-height:1.6; font-size:16.5px; }
+.wrap { max-width: 900px; margin: 0 auto; padding: 0 max(16px, env(safe-area-inset-left)); }
+header { text-align:center; padding: 56px 0 18px; }
+h1 { font-size: clamp(28px, 5vw, 42px); line-height:1.12; letter-spacing:-0.6px; margin:0 0 6px; }
+.sub { font-size: clamp(17px, 2.6vw, 22px); color:#333; margin:0 0 18px; }
+.authors { font-size: 17px; margin: 0; }
+.authors a { color: var(--ink); }
+.aff { color: var(--mute); font-size: 14.5px; margin: 4px 0 2px; }
+.venue { font-weight: bold; margin: 8px 0 18px; }
+.btns { display:flex; flex-wrap:wrap; gap:10px; justify-content:center; }
+.btns a { background: var(--ink); color:#fff; text-decoration:none; padding: 8px 16px; border-radius: 999px; font-size: 14.5px; }
+.btns a.ghost { background: none; color: var(--ink); border: 1.5px solid var(--ink); }
+figure { margin: 26px 0; }
+figure img { width:100%; display:block; border-radius: 6px; border: 1px solid var(--line); }
+figcaption { font-size: 14px; color: var(--mute); margin-top: 8px; }
+section { padding: 26px 0; border-top: 1px solid var(--line); }
+h2 { font-size: 24px; margin: 0 0 12px; letter-spacing: -0.3px; }
+.stats { display:grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 14px; margin: 18px 0; }
+.stat { background: var(--soft); border-radius: 8px; padding: 14px; text-align:center; }
+.stat b { display:block; font-size: 26px; line-height:1.1; }
+.stat span { display:block; font-size: 13px; color: var(--mute); margin-top: 4px; }
+.two { display:grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+table { width:100%; border-collapse:collapse; font-size:15px; }
+th { text-align:left; padding:6px 4px; border-bottom:1.5px solid #111; }
+td { padding:6px 4px; border-bottom:1px solid #ddd; vertical-align: top; }
+pre { background: var(--soft); padding: 14px; overflow-x:auto; font-size: 13px; border-radius: 6px; }
+code { font-size: 14px; }
+footer { color: var(--mute); font-size: 13px; padding: 26px 0 40px; border-top:1px solid var(--line); }
+footer a { color: var(--mute); }
+@media (max-width: 720px) { .stats { grid-template-columns: repeat(2, minmax(0,1fr)); } .two { grid-template-columns: 1fr; } }
+</style></head><body>
+<div class="wrap">
+<header>
+  <h1>Certify or Reject: Checking a Grid Foundation Model</h1>
+  <p class="sub">An AC check for GENCO's N-1 power-flow predictions on the Texas 2,000-bus grid</p>
+  <p class="authors"><a href="https://sehajr-singhs.github.io/">Sehaj Randhir Singh</a></p>
+  <p class="aff">Queens High School for the Sciences at York College</p>
+  <p class="venue">Open-source check for OpenGridFM's GENCO, 2026</p>
+  <div class="btns"><a href="https://github.com/sehajr-singhs/genco-certify/blob/main/slides/GENCO-certify-or-reject.pdf">Slides</a><a class="ghost" href="https://github.com/sehajr-singhs/genco-certify">Code</a></div>
+</header>
+
+<figure><img src="assets/f_verdicts.png" alt="609 certified, 216 rejected because the true state breaks a limit, 164 rejected as too far, 0 false certifies."><figcaption>989 N-1 scenarios from the public GENCO release. Every certified verdict was audited against the published ground truth: no false certifies.</figcaption></figure>
+
+<section>
+  <h2>Summary</h2>
+  <p>GENCO is a grid foundation model that predicts the grid's state after an outage. A fast prediction is only useful if something can say when it's right. This check starts an AC Newton-Raphson solve from the prediction and certifies it only if the solver lands within 0.01 p.u. and 1&deg; of it, at a point that satisfies every voltage, line and generator reactive limit. Otherwise it rejects the case, says why, and sends it to a full study.</p>
+  <p>Nothing is retrained. It runs on GENCO's published predictions for the synthetic Texas 2,000-bus grid.</p>
+  <div class="stats"><div class="stat"><b>609 / 989</b><span>N-1 predictions certified</span></div><div class="stat"><b>0</b><span>false certifies in the audit</span></div><div class="stat"><b>288 / 288</b><span>limit-violating true states rejected</span></div><div class="stat"><b>2 vs 4</b><span>median Newton iterations, warm vs flat start</span></div></div>
+</section>
+
+<section>
+  <h2>Why solve first, then check</h2>
+  <p>Checked as-is, 907 of 989 raw predictions fail a limit check, against 288 of 989 true states. Most of the gap is generator reactive limits, because reactive power recovered from an approximate state is very sensitive to small voltage errors. Solving from the prediction removes that noise.</p><figure><img src="assets/v2_raw_vs_true.png" alt="Limit failures of raw predictions versus true states."></figure>
+</section>
+<section>
+  <h2>The tolerance is a choice</h2>
+  <p>Most rejections for distance come from the 0.01 p.u. / 1&deg; rule. Doubling it raises the certified share from 62% to 71%, where it levels off at the share of feasible scenarios. On this data, whenever Newton converged it converged to the true solution, so loosening the rule added no wrong answers. That may not carry to the harder N-k splits.</p><figure><img src="assets/v2_tolerance.png" alt="Certified share versus distance tolerance."></figure>
+</section>
+<section>
+  <h2>What this doesn't show yet</h2>
+  <p>989 of 8,823 N-1 scenarios, and none of the N-2 to N-20 splits. Generator reactive limits are aggregated per bus and angle-difference limits aren't checked yet. It isn't integrated into gridfm-graphkit yet; it runs on saved predictions.</p>
+</section>
+
+<footer>Data: the public GENCO release on Hugging Face (gridfm/genco-pf-contingency). Every verdict is reproducible from the repository.</footer>
+</div>
+</body></html>

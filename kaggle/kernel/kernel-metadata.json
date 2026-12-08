@@ -1,5 +1,5 @@
 {
- "id": "sehajr-singhs/genco-fastcert",
+ "id": "sehajrsingh/genco-fastcert",
  "title": "genco-fastcert",
  "code_file": "fastcert_kernel.py",
  "language": "python",
@@ -8,7 +8,7 @@
  "enable_gpu": false,
  "enable_tpu": false,
  "enable_internet": true,
- "dataset_sources": ["sehajr-singhs/genco-certify-code"],
+ "dataset_sources": ["sehajrsingh/genco-certify-code"],
  "competition_sources": [],
  "kernel_sources": [],
  "model_sources": []

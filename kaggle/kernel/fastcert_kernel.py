@@ -9,7 +9,18 @@ import os
 import subprocess
 import sys
 
-pkg = glob.glob("/kaggle/input/genco-certify-code*")[0]
+found = []
+for root, dirs, files in os.walk("/kaggle/input"):
+    if "certificate.py" in files and "certify.py" in files:
+        found.append(root)
+    if root.count(os.sep) > 6:
+        dirs[:] = []
+print("code dirs found:", found, flush=True)
+if not found:
+    print("input tree:", [os.path.join(r, f) for r, d, fs in os.walk("/kaggle/input") for f in fs][:40],
+          flush=True)
+    raise SystemExit("code dataset not mounted under /kaggle/input")
+pkg = found[0]
 sys.path.insert(0, pkg)
 work = "/kaggle/working"
 os.makedirs(work, exist_ok=True)

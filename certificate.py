@@ -178,6 +178,105 @@ def residual_interval(net, re_lo, re_hi, im_lo, im_hi):
             si_lo, si_hi)
 
 
+def interval_recip(lo, hi):
+    """Enclosure of 1/x over a positive interval [lo, hi] (voltage magnitudes stay positive)."""
+    lo = np.maximum(lo, 1e-12)
+    hi = np.maximum(hi, lo)
+    return widen(1.0 / hi, 1.0 / lo)
+
+
+def smul(c, lo, hi):
+    """Interval product of an exact float constant c (either sign) with an interval."""
+    a, b = c * lo, c * hi
+    return widen(np.minimum(a, b), np.maximum(a, b))
+
+
+def jacobian_matvec_interval(net, vm_lo, vm_hi, th_lo, th_hi, d_th_lo, d_th_hi, d_vm_lo, d_vm_hi,
+                             S_lo, S_hi):
+    """Interval enclosure of J(X) * d: the polar power-flow Jacobian over a state box, applied to a
+    box of state deviations.
+
+    vm_* and th_* are the per-bus bounds of the box (set points fixed), d_th_* and d_vm_* the
+    per-bus bounds of the deviations (zero at buses whose variable is fixed by the network), and
+    S_lo/S_hi the interval bus injections over the box, from residual_interval. Entries use the
+    standard polar formulas, evaluated in interval arithmetic over the box, so the result is a
+    superset of J(x) * d for every x in the box and every d in its interval.
+
+    Returns (w_lo, w_hi) in the unknown ordering used by jacobian(): angles of PV/PQ buses, then
+    magnitudes of PQ buses.
+    """
+    Y = net.Y
+    n = Y.shape[0]
+    indptr, indices, data = Y.indptr, Y.indices, Y.data
+    G, B = data.real, data.imag
+    rows = np.repeat(np.arange(n), np.diff(indptr))
+    off = rows != indices
+    ri, cj = rows[off], indices[off]
+    g, b = G[off], B[off]
+    # angle differences over the box
+    th_ij_lo = th_lo[ri] - th_hi[cj]
+    th_ij_hi = th_hi[ri] - th_lo[cj]
+    c_lo, c_hi, s_lo, s_hi = cos_sin_bounds(th_ij_lo, th_ij_hi)
+    vmi_lo, vmi_hi = vm_lo[ri], vm_hi[ri]
+    vmj_lo, vmj_hi = vm_lo[cj], vm_hi[cj]
+    vmij_lo, vmij_hi = imul(vmi_lo, vmi_hi, vmj_lo, vmj_hi)
+    # G sin - B cos and G cos + B sin over the box
+    a1_lo, a1_hi = imul(g, g, s_lo, s_hi)
+    a2_lo, a2_hi = imul(b, b, c_lo, c_hi)
+    u_lo, u_hi = isub(a1_lo, a1_hi, a2_lo, a2_hi)
+    b1_lo, b1_hi = imul(g, g, c_lo, c_hi)
+    b2_lo, b2_hi = imul(b, b, s_lo, s_hi)
+    q_lo, q_hi = widen(b1_lo + b2_lo, b1_hi + b2_hi)
+    # block entries
+    A_lo, A_hi = imul(vmij_lo, vmij_hi, u_lo, u_hi)          # dP/dth_j
+    Bm_lo, Bm_hi = imul(vmi_lo, vmi_hi, q_lo, q_hi)         # dP/dVm_j
+    C0_lo, C0_hi = imul(vmij_lo, vmij_hi, q_lo, q_hi)
+    C_lo, C_hi = -C0_hi, -C0_lo                             # dQ/dth_j
+    D_lo, D_hi = imul(vmi_lo, vmi_hi, u_lo, u_hi)           # dQ/dVm_j
+    # contributions to each row
+    t1_lo, t1_hi = imul(A_lo, A_hi, d_th_lo[cj], d_th_hi[cj])
+    t2_lo, t2_hi = imul(Bm_lo, Bm_hi, d_vm_lo[cj], d_vm_hi[cj])
+    p_lo = widen(t1_lo + t2_lo, t1_hi + t2_hi)
+    t3_lo, t3_hi = imul(C_lo, C_hi, d_th_lo[cj], d_th_hi[cj])
+    t4_lo, t4_hi = imul(D_lo, D_hi, d_vm_lo[cj], d_vm_hi[cj])
+    qq_lo = widen(t3_lo + t4_lo, t3_hi + t4_hi)
+    cnt = np.bincount(ri, minlength=n)
+    nz_rows = cnt > 0
+    seg = np.concatenate([[0], np.cumsum(cnt)[:-1]])[nz_rows]
+    P_lo = np.zeros(n)
+    P_hi = np.zeros(n)
+    Q_lo = np.zeros(n)
+    Q_hi = np.zeros(n)
+    P_lo[nz_rows] = np.add.reduceat(p_lo, seg)
+    P_hi[nz_rows] = np.add.reduceat(p_hi, seg)
+    Q_lo[nz_rows] = np.add.reduceat(qq_lo, seg)
+    Q_hi[nz_rows] = np.add.reduceat(qq_hi, seg)
+    # diagonal entries, from the interval injections over the box
+    gd = np.real(Y.diagonal())
+    bd = np.imag(Y.diagonal())
+    vm2_lo, vm2_hi = imul(vm_lo, vm_hi, vm_lo, vm_hi)
+    r_lo, r_hi = interval_recip(vm_lo, vm_hi)
+    bvm_lo, bvm_hi = imul(bd, bd, vm2_lo, vm2_hi)
+    gvm_lo, gvm_hi = imul(gd, gd, vm2_lo, vm2_hi)
+    dp_dth_lo, dp_dth_hi = widen(-S_hi - bvm_hi, -S_lo - bvm_lo)
+    g1_lo, g1_hi = smul(gd, vm_lo, vm_hi)
+    b3_lo, b3_hi = smul(bd, vm_lo, vm_hi)
+    p1_lo, p1_hi = imul(S_lo, S_hi, r_lo, r_hi)
+    dp_dvm_lo, dp_dvm_hi = widen(p1_lo + g1_lo, p1_hi + g1_hi)
+    dq_dth_lo, dq_dth_hi = widen(S_lo - gvm_hi, S_hi - gvm_lo)
+    dq_dvm_lo, dq_dvm_hi = widen(p1_lo - b3_hi, p1_hi - b3_lo)
+    s1_lo, s1_hi = imul(dp_dth_lo, dp_dth_hi, d_th_lo, d_th_hi)
+    s2_lo, s2_hi = imul(dp_dvm_lo, dp_dvm_hi, d_vm_lo, d_vm_hi)
+    s3_lo, s3_hi = imul(dq_dth_lo, dq_dth_hi, d_th_lo, d_th_hi)
+    s4_lo, s4_hi = imul(dq_dvm_lo, dq_dvm_hi, d_vm_lo, d_vm_hi)
+    P_lo = widen(P_lo + s1_lo + s2_lo, P_hi + s1_hi + s2_hi)
+    Q_lo = widen(Q_lo + s3_lo + s4_lo, Q_hi + s3_hi + s4_hi)
+    pvpq_idx = np.where(net.pv | net.pq)[0]
+    pq_idx = np.where(net.pq)[0]
+    return (np.concatenate([P_lo[pvpq_idx], Q_lo[pq_idx]]),
+            np.concatenate([P_hi[pvpq_idx], Q_hi[pq_idx]]))
+
+
 # ---------------------------------------------------------------- validated linear solve
 
 

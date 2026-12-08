@@ -51,6 +51,10 @@ class Settings:
     limit_slack_v: float = 1e-4     # pu, numerical slack on voltage limits
     limit_slack_s: float = 1e-3     # fraction of rating
     limit_slack_q: float = 1e-3     # pu
+    limits_in_verdict: bool = False # True = old behaviour (a limit violation rejects); False = verdict is only
+                                    # "does the prediction sit next to a true power-flow solution", and limits are
+                                    # reported separately as a security flag at that solution (Alban's point:
+                                    # limits are not part of whether a power-flow prediction is correct)
 
 
 def _mismatch(net, V):
@@ -138,9 +142,10 @@ def certify(net, Vm_pred, Va_pred, st=Settings()):
     out.update(dist_vm=dvm, dist_va_deg=dva)
     lim = limits(net, Vm, Va, S, st)
     out["limits"] = lim
+    out["security"] = "SECURE" if lim["ok"] else "INSECURE"     # optional flag, computed at the certified solution
     if dvm > st.tol_vm or dva > st.tol_va_deg:
         out.update(verdict="REJECTED", reason="prediction_far_from_solution")
-    elif not lim["ok"]:
+    elif st.limits_in_verdict and not lim["ok"]:
         out.update(verdict="REJECTED", reason="limit_violated_at_solution")
     else:
         out.update(verdict="CERTIFIED", reason="")

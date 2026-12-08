@@ -191,90 +191,122 @@ def smul(c, lo, hi):
     return widen(np.minimum(a, b), np.maximum(a, b))
 
 
-def jacobian_matvec_interval(net, vm_lo, vm_hi, th_lo, th_hi, d_th_lo, d_th_hi, d_vm_lo, d_vm_hi,
-                             S_lo, S_hi):
-    """Interval enclosure of J(X) * d: the polar power-flow Jacobian over a state box, applied to a
-    box of state deviations.
+def jacobian_interval_matrix(net, vm_lo, vm_hi, th_lo, th_hi, P_lo, P_hi, Q_lo, Q_hi):
+    """Interval enclosure of the polar power-flow Jacobian over a state box.
 
-    vm_* and th_* are the per-bus bounds of the box (set points fixed), d_th_* and d_vm_* the
-    per-bus bounds of the deviations (zero at buses whose variable is fixed by the network), and
-    S_lo/S_hi the interval bus injections over the box, from residual_interval. Entries use the
-    standard polar formulas, evaluated in interval arithmetic over the box, so the result is a
-    superset of J(x) * d for every x in the box and every d in its interval.
+    Returns (rows, cols, lo, hi): one triple per entry of the reduced Jacobian, in the unknown
+    ordering used by jacobian() (angles of PV/PQ buses, then magnitudes of PQ buses), sorted by
+    row. Every entry is evaluated in interval arithmetic over the box with the standard polar
+    formulas, so the returned (sparse) matrix is a superset of J(x) for every x in the box.
 
-    Returns (w_lo, w_hi) in the unknown ordering used by jacobian(): angles of PV/PQ buses, then
-    magnitudes of PQ buses.
+    P_lo/P_hi and Q_lo/Q_hi are the interval active/reactive bus injections over the box (the
+    diagonal entries need P in the P rows and Q in the Q rows).
     """
     Y = net.Y
     n = Y.shape[0]
+    in_p = net.pv | net.pq
+    pvpq = np.where(in_p)[0]
+    pq = np.where(net.pq)[0]
+    ma = pvpq.size
+    ip = np.full(n, -1, dtype=np.int64)
+    ip[pvpq] = np.arange(ma)
+    iq = np.full(n, -1, dtype=np.int64)
+    iq[pq] = ma + np.arange(pq.size)
+
     indptr, indices, data = Y.indptr, Y.indices, Y.data
     G, B = data.real, data.imag
-    rows = np.repeat(np.arange(n), np.diff(indptr))
-    off = rows != indices
-    ri, cj = rows[off], indices[off]
+    row_of_entry = np.repeat(np.arange(n), np.diff(indptr))
+    off = row_of_entry != indices
+    ri, cj = row_of_entry[off], indices[off]
     g, b = G[off], B[off]
-    # angle differences over the box
     th_ij_lo = th_lo[ri] - th_hi[cj]
     th_ij_hi = th_hi[ri] - th_lo[cj]
     c_lo, c_hi, s_lo, s_hi = cos_sin_bounds(th_ij_lo, th_ij_hi)
     vmi_lo, vmi_hi = vm_lo[ri], vm_hi[ri]
     vmj_lo, vmj_hi = vm_lo[cj], vm_hi[cj]
     vmij_lo, vmij_hi = imul(vmi_lo, vmi_hi, vmj_lo, vmj_hi)
-    # G sin - B cos and G cos + B sin over the box
     a1_lo, a1_hi = imul(g, g, s_lo, s_hi)
     a2_lo, a2_hi = imul(b, b, c_lo, c_hi)
-    u_lo, u_hi = isub(a1_lo, a1_hi, a2_lo, a2_hi)
+    u_lo, u_hi = isub(a1_lo, a1_hi, a2_lo, a2_hi)          # G sin - B cos
     b1_lo, b1_hi = imul(g, g, c_lo, c_hi)
     b2_lo, b2_hi = imul(b, b, s_lo, s_hi)
-    q_lo, q_hi = widen(b1_lo + b2_lo, b1_hi + b2_hi)
-    # block entries
-    A_lo, A_hi = imul(vmij_lo, vmij_hi, u_lo, u_hi)          # dP/dth_j
-    Bm_lo, Bm_hi = imul(vmi_lo, vmi_hi, q_lo, q_hi)         # dP/dVm_j
-    C0_lo, C0_hi = imul(vmij_lo, vmij_hi, q_lo, q_hi)
-    C_lo, C_hi = -C0_hi, -C0_lo                             # dQ/dth_j
-    D_lo, D_hi = imul(vmi_lo, vmi_hi, u_lo, u_hi)           # dQ/dVm_j
-    # contributions to each row
-    t1_lo, t1_hi = imul(A_lo, A_hi, d_th_lo[cj], d_th_hi[cj])
-    t2_lo, t2_hi = imul(Bm_lo, Bm_hi, d_vm_lo[cj], d_vm_hi[cj])
-    p_lo = widen(t1_lo + t2_lo, t1_hi + t2_hi)
-    t3_lo, t3_hi = imul(C_lo, C_hi, d_th_lo[cj], d_th_hi[cj])
-    t4_lo, t4_hi = imul(D_lo, D_hi, d_vm_lo[cj], d_vm_hi[cj])
-    qq_lo = widen(t3_lo + t4_lo, t3_hi + t4_hi)
-    cnt = np.bincount(ri, minlength=n)
-    nz_rows = cnt > 0
-    seg = np.concatenate([[0], np.cumsum(cnt)[:-1]])[nz_rows]
-    P_lo = np.zeros(n)
-    P_hi = np.zeros(n)
-    Q_lo = np.zeros(n)
-    Q_hi = np.zeros(n)
-    P_lo[nz_rows] = np.add.reduceat(p_lo, seg)
-    P_hi[nz_rows] = np.add.reduceat(p_hi, seg)
-    Q_lo[nz_rows] = np.add.reduceat(qq_lo, seg)
-    Q_hi[nz_rows] = np.add.reduceat(qq_hi, seg)
-    # diagonal entries, from the interval injections over the box
+    q_lo, q_hi = widen(b1_lo + b2_lo, b1_hi + b2_hi)       # G cos + B sin
+    A_lo, A_hi = imul(vmij_lo, vmij_hi, u_lo, u_hi)        # dP_i/dth_j
+    Bm_lo, Bm_hi = imul(vmi_lo, vmi_hi, q_lo, q_hi)        # dP_i/dVm_j
+    c0_lo, c0_hi = imul(vmij_lo, vmij_hi, q_lo, q_hi)
+    C_lo, C_hi = -c0_hi, -c0_lo                         # dQ_i/dth_j
+    D_lo, D_hi = imul(vmi_lo, vmi_hi, u_lo, u_hi)          # dQ_i/dVm_j
+
+    m_pt = in_p[ri] & in_p[cj]
+    m_pv = in_p[ri] & net.pq[cj]
+    m_qt = net.pq[ri] & in_p[cj]
+    m_qv = net.pq[ri] & net.pq[cj]
+
+    # diagonal entries
     gd = np.real(Y.diagonal())
     bd = np.imag(Y.diagonal())
     vm2_lo, vm2_hi = imul(vm_lo, vm_hi, vm_lo, vm_hi)
-    r_lo, r_hi = interval_recip(vm_lo, vm_hi)
+    recip_lo, recip_hi = interval_recip(vm_lo, vm_hi)
     bvm_lo, bvm_hi = imul(bd, bd, vm2_lo, vm2_hi)
     gvm_lo, gvm_hi = imul(gd, gd, vm2_lo, vm2_hi)
-    dp_dth_lo, dp_dth_hi = widen(-S_hi - bvm_hi, -S_lo - bvm_lo)
+    dpdth_lo, dpdth_hi = widen(-Q_hi - bvm_hi, -Q_lo - bvm_lo)
     g1_lo, g1_hi = smul(gd, vm_lo, vm_hi)
     b3_lo, b3_hi = smul(bd, vm_lo, vm_hi)
-    p1_lo, p1_hi = imul(S_lo, S_hi, r_lo, r_hi)
-    dp_dvm_lo, dp_dvm_hi = widen(p1_lo + g1_lo, p1_hi + g1_hi)
-    dq_dth_lo, dq_dth_hi = widen(S_lo - gvm_hi, S_hi - gvm_lo)
-    dq_dvm_lo, dq_dvm_hi = widen(p1_lo - b3_hi, p1_hi - b3_lo)
-    s1_lo, s1_hi = imul(dp_dth_lo, dp_dth_hi, d_th_lo, d_th_hi)
-    s2_lo, s2_hi = imul(dp_dvm_lo, dp_dvm_hi, d_vm_lo, d_vm_hi)
-    s3_lo, s3_hi = imul(dq_dth_lo, dq_dth_hi, d_th_lo, d_th_hi)
-    s4_lo, s4_hi = imul(dq_dvm_lo, dq_dvm_hi, d_vm_lo, d_vm_hi)
-    P_lo = widen(P_lo + s1_lo + s2_lo, P_hi + s1_hi + s2_hi)
-    Q_lo = widen(Q_lo + s3_lo + s4_lo, Q_hi + s3_hi + s4_hi)
+    p1p_lo, p1p_hi = imul(P_lo, P_hi, recip_lo, recip_hi)
+    p1q_lo, p1q_hi = imul(Q_lo, Q_hi, recip_lo, recip_hi)
+    dpdvm_lo, dpdvm_hi = widen(p1p_lo + g1_lo, p1p_hi + g1_hi)
+    dqdth_lo, dqdth_hi = widen(P_lo - gvm_hi, P_hi - gvm_lo)
+    dqdvm_lo, dqdvm_hi = widen(p1q_lo - b3_hi, p1q_hi - b3_lo)
+
+    rows = np.concatenate([ip[ri][m_pt], ip[ri][m_pv], iq[ri][m_qt], iq[ri][m_qv],
+                           ip[pvpq], ip[pq], iq[pq], iq[pq]])
+    cols = np.concatenate([ip[cj][m_pt], iq[cj][m_pv], ip[cj][m_qt], iq[cj][m_qv],
+                           ip[pvpq], iq[pq], ip[pq], iq[pq]])
+    lo = np.concatenate([A_lo[m_pt], Bm_lo[m_pv], C_lo[m_qt], D_lo[m_qv],
+                         dpdth_lo[pvpq], dpdvm_lo[pq], dqdth_lo[pq], dqdvm_lo[pq]])
+    hi = np.concatenate([A_hi[m_pt], Bm_hi[m_pv], C_hi[m_qt], D_hi[m_qv],
+                         dpdth_hi[pvpq], dpdvm_hi[pq], dqdth_hi[pq], dqdvm_hi[pq]])
+    order = np.argsort(rows, kind="stable")
+    return rows[order], cols[order], lo[order], hi[order]
+
+
+def jacobian_matvec_interval(net, vm_lo, vm_hi, th_lo, th_hi, d_th_lo, d_th_hi, d_vm_lo, d_vm_hi,
+                             P_lo, P_hi, Q_lo, Q_hi):
+    """Interval enclosure of J(X) * d: the polar power-flow Jacobian over a state box, applied to a
+    box of state deviations.
+
+    vm_* and th_* are the per-bus bounds of the box (set points fixed), d_th_* and d_vm_* the
+    per-bus bounds of the deviations (zero at buses whose variable is fixed by the network), and
+    P_lo/P_hi, Q_lo/Q_hi the interval active/reactive bus injections over the box, from
+    residual_interval (the diagonal entries need P in the P rows and Q in the Q rows). Entries use the
+    standard polar formulas, evaluated in interval arithmetic over the box, so the result is a
+    superset of J(x) * d for every x in the box and every d in its interval.
+
+    Returns (w_lo, w_hi) in the unknown ordering used by jacobian(): angles of PV/PQ buses, then
+    magnitudes of PQ buses.
+    """
     pvpq_idx = np.where(net.pv | net.pq)[0]
     pq_idx = np.where(net.pq)[0]
-    return (np.concatenate([P_lo[pvpq_idx], Q_lo[pq_idx]]),
-            np.concatenate([P_hi[pvpq_idx], Q_hi[pq_idx]]))
+    m = pvpq_idx.size + pq_idx.size
+    rows, cols, alo, ahi = jacobian_interval_matrix(net, vm_lo, vm_hi, th_lo, th_hi,
+                                                    P_lo, P_hi, Q_lo, Q_hi)
+    dv_lo = np.concatenate([d_th_lo[pvpq_idx], d_vm_lo[pq_idx]])
+    dv_hi = np.concatenate([d_th_hi[pvpq_idx], d_vm_hi[pq_idx]])
+    return _sparse_interval_matvec(rows, cols, alo, ahi, dv_lo, dv_hi, m)
+
+
+def _sparse_interval_matvec(rows, cols, alo, ahi, x_lo, x_hi, m):
+    """Interval product of a sparse interval matrix, given as (rows, cols, lo, hi), with a box."""
+    pl, ph = imul(alo, ahi, x_lo[cols], x_hi[cols])
+    cnt = np.bincount(rows, minlength=m)
+    nz = cnt > 0
+    seg = np.concatenate([[0], np.cumsum(cnt)])[:-1][nz]
+    w_lo = np.zeros(m)
+    w_hi = np.zeros(m)
+    if nz.any():
+        w_lo[nz] = np.add.reduceat(pl, seg)
+        w_hi[nz] = np.add.reduceat(ph, seg)
+    return widen(w_lo, w_hi)
 
 
 # ---------------------------------------------------------------- validated linear solve
@@ -658,6 +690,224 @@ def one_step_certify(net, Vm_pred, Va_pred, st=Settings(), cs=CertSettings()):
         return out, box
     out.update(verdict="REJECTED", reason="no_inclusion", rho=float("nan"))
     return out, None
+
+def _residual_vec(net, Vm, Va, pvpq_idx, pq_idx):
+    """Power-flow residual (P at PV/PQ buses, Q at PQ buses) at a state."""
+    V = Vm * np.exp(1j * Va)
+    S = V * np.conj(net.Y @ V)
+    return np.concatenate([(S.real - net.P_spec)[pvpq_idx], (S.imag - net.Q_spec)[pq_idx]])
+
+
+def _krawczyk_setup(net, Vm_pred, Va_pred, newton_steps, st):
+    """Shared work for the Krawczyk certificate: the Newton steps from the prediction, the
+    factorization at the final center, s1 = -J(center)^-1 F(center), and the point Jacobian at
+    that center (which the mean-value form subtracts from the interval Jacobian).
+
+    One setup serves every (kappa, floor) pair, which is why the certificate can be swept
+    cheaply: the factorizations dominate the cost and they do not depend on the radius.
+    """
+    setp = net.pv | net.ref
+    Vm = np.asarray(Vm_pred, dtype=float).copy()
+    Va = np.asarray(Va_pred, dtype=float).copy()
+    Vm[setp] = net.Vm_set[setp]
+    Va[net.ref] = net.Va_ref
+    Vm0, Va0 = Vm.copy(), Va.copy()
+    pvpq_idx = np.where(net.pv | net.pq)[0]
+    pq_idx = np.where(net.pq)[0]
+    m_a = pvpq_idx.size
+    m = m_a + pq_idx.size
+    out = {"m_vars": int(m), "newton_steps": int(newton_steps)}
+    setup = {"out": out, "rejected": None}
+
+    F = _residual_vec(net, Vm, Va, pvpq_idx, pq_idx)
+    out["f0_mismatch"] = float(np.max(np.abs(F))) if m else 0.0
+    if not np.all(np.isfinite(F)):
+        out.update(verdict="REJECTED", reason="non_finite_residual")
+        setup["rejected"] = "non_finite_residual"
+        return setup
+
+    factorizations = 0
+    steps = []
+    for _ in range(newton_steps):
+        try:
+            lu = spla.splu(jacobian(net, Vm * np.exp(1j * Va)), options={"Equil": False})
+            factorizations += 1
+            s = lu.solve(-F)
+        except Exception:
+            out.update(verdict="REJECTED", reason="no_factorization", factorizations=factorizations)
+            setup["rejected"] = "no_factorization"
+            return setup
+        if not np.all(np.isfinite(s)):
+            out.update(verdict="REJECTED", reason="no_factorization", factorizations=factorizations)
+            setup["rejected"] = "no_factorization"
+            return setup
+        steps.append(float(np.max(np.abs(s))))
+        Va[pvpq_idx] += s[:m_a]
+        Vm[pq_idx] += s[m_a:]
+        Vm[setp] = net.Vm_set[setp]
+        Va[net.ref] = net.Va_ref
+        F = _residual_vec(net, Vm, Va, pvpq_idx, pq_idx)
+
+    # center x1 = x0 + newton_steps Newton steps; s1 is the Newton step from that center
+    out["f1_mismatch"] = float(np.max(np.abs(F))) if m else 0.0
+    out["newton_step_pred"] = steps[0] if steps else float("nan")
+    try:
+        lu = spla.splu(jacobian(net, Vm * np.exp(1j * Va)), options={"Equil": False})
+        factorizations += 1
+        s1 = lu.solve(-F)
+    except Exception:
+        out.update(verdict="REJECTED", reason="no_factorization", factorizations=factorizations)
+        setup["rejected"] = "no_factorization"
+        return setup
+    if not np.all(np.isfinite(s1)):
+        out.update(verdict="REJECTED", reason="no_factorization", factorizations=factorizations)
+        setup["rejected"] = "no_factorization"
+        return setup
+    try:
+        vlu = ValidatedLU(lu, m)
+    except Exception:
+        out.update(verdict="REJECTED", reason="no_factorization", factorizations=factorizations)
+        setup["rejected"] = "no_factorization"
+        return setup
+
+    out["factorizations"] = factorizations
+    out["s1_norm"] = float(np.max(np.abs(s1))) if m else 0.0
+    out["step_vm"] = float(np.max(np.abs(Vm[pq_idx] - Vm0[pq_idx]))) if pq_idx.size else 0.0
+    out["step_va_deg"] = (float(np.degrees(np.max(np.abs(Va[pvpq_idx] - Va0[pvpq_idx]))))
+                          if pvpq_idx.size else 0.0)
+
+    # point Jacobian at the center: the mean-value form subtracts it from J(X)
+    zero = np.zeros(m)
+    cbox0 = cbox_from_box(net, Vm, Va, zero, zero, pvpq_idx, pq_idx)
+    res0 = residual_interval(net, cbox0[4], cbox0[5], cbox0[6], cbox0[7])
+    jr, jc, j0_lo, j0_hi = jacobian_interval_matrix(net, cbox0[0], cbox0[1], cbox0[2], cbox0[3],
+                                                    res0[8], res0[9], res0[10], res0[11])
+    setup.update(Vm=Vm, Va=Va, Vm0=Vm0, Va0=Va0, s1=s1, vlu=vlu, m=m, m_a=m_a,
+                 pvpq_idx=pvpq_idx, pq_idx=pq_idx, jr=jr, jc=jc,
+                 c0=0.5 * (j0_lo + j0_hi), j0_lo=j0_lo, j0_hi=j0_hi)
+    return setup
+
+
+def _krawczyk_test(net, setup, kappa, floor, form, st):
+    """One box test at radius r = kappa * |s1| + floor on the shared setup. Returns (out, box)."""
+    out = dict(setup["out"])
+    out.update(kappa=float(kappa), floor=float(floor), form=form)
+    Vm, Va, s1 = setup["Vm"], setup["Va"], setup["s1"]
+    Vm0, Va0 = setup["Vm0"], setup["Va0"]
+    vlu, m, m_a = setup["vlu"], setup["m"], setup["m_a"]
+    pvpq_idx, pq_idx = setup["pvpq_idx"], setup["pq_idx"]
+
+    r = kappa * np.abs(s1) + floor
+    if not np.all(np.isfinite(r)):
+        out.update(verdict="REJECTED", reason="non_finite_radius")
+        return out, None
+    out["radius_vm"] = float(np.max(r[m_a:])) if pq_idx.size else 0.0
+    out["radius_va_deg"] = float(np.degrees(np.max(r[:m_a]))) if m_a else 0.0
+    dist_vm = np.abs(Vm[pq_idx] - Vm0[pq_idx]) + r[m_a:]
+    dist_va = np.abs(Va[pvpq_idx] - Va0[pvpq_idx]) + r[:m_a]
+    out["max_dist_from_pred_vm"] = float(np.max(dist_vm)) if pq_idx.size else 0.0
+    out["max_dist_from_pred_va_deg"] = float(np.degrees(np.max(dist_va))) if m_a else 0.0
+
+    lo, hi = -r, r
+    cbox = cbox_from_box(net, Vm, Va, lo, hi, pvpq_idx, pq_idx)
+    res = residual_interval(net, cbox[4], cbox[5], cbox[6], cbox[7])
+    jr, jc, j_lo, j_hi = jacobian_interval_matrix(net, cbox[0], cbox[1], cbox[2], cbox[3],
+                                                  res[8], res[9], res[10], res[11])
+    if form == "natural":
+        # K(X) - x1 = s1 + (X - x1) - A J(X) (X - x1)
+        w_lo, w_hi = _sparse_interval_matvec(jr, jc, j_lo, j_hi, lo, hi, m)
+        z_lo, z_hi = vlu.solve(w_lo, w_hi)
+        e_lo, e_hi = isub(lo, hi, z_lo, z_hi)
+    else:
+        # Mean-value (slope) form: I - A J(X) = (I - A J(x1)) - A (J(X) - J(x1)) and A J(x1) = I,
+        # so K(X) - x1 = s1 - A (J(X) - J(x1)) (X - x1). The natural form adds a spurious
+        # |J| * r term that swamps a small box.
+        c0 = setup["c0"]
+        d_lo = j_lo - c0
+        d_hi = j_hi - c0
+        guard = (np.maximum(np.abs(c0), np.maximum(np.abs(j_lo), np.abs(j_hi))) * 4.0 * REL_WID
+                 + ABS_FLOOR)
+        d_lo -= guard
+        d_hi += guard
+        w_lo, w_hi = _sparse_interval_matvec(jr, jc, d_lo, d_hi, lo, hi, m)
+        z_lo, z_hi = vlu.solve(w_lo, w_hi)
+        e_lo, e_hi = widen(-z_hi, -z_lo)
+    k_lo, k_hi = widen(s1 + e_lo, s1 + e_hi)        # K(X) - x1
+    included = bool(np.all(k_lo > lo) and np.all(k_hi < hi))
+    out["inclusion_margin"] = float(np.min(r - np.maximum(np.abs(k_lo), np.abs(k_hi))))
+
+    if included:
+        out["rho"] = float(np.max(r))
+        out["box_width"] = float(2.0 * np.max(r))
+        lim = limits_interval(net, cbox[0], cbox[1], cbox[4], cbox[5], cbox[6], cbox[7],
+                              res[10], res[11], st)
+        out["limits"] = lim
+        out["security_proven_on_box"] = bool(lim["ok"])
+        box = {"vm_lo": cbox[0], "vm_hi": cbox[1], "th_lo": cbox[2], "th_hi": cbox[3],
+               "var_lo": lo.copy(), "var_hi": hi.copy(), "pvpq_idx": pvpq_idx, "pq_idx": pq_idx}
+        # The proof is about a solution in the box; the verdict is about the prediction, so a
+        # solution proven far from the prediction is a rejection of the prediction (same
+        # tolerance as certify.py: 0.01 pu and 1 degree).
+        if (out["max_dist_from_pred_vm"] > st.tol_vm
+                or out["max_dist_from_pred_va_deg"] > st.tol_va_deg):
+            out.update(verdict="REJECTED", reason="prediction_far_from_solution")
+            return out, box
+        out.update(verdict="CERTIFIED", reason="")
+        return out, box
+    out.update(verdict="REJECTED", reason="no_inclusion")
+    return out, None
+
+
+def newton_krawczyk_certify(net, Vm_pred, Va_pred, kappa=4.0, floor=1e-6, newton_steps=1,
+                            form="mean_value", st=Settings()):
+    """Cheap existence certificate: Newton steps from the prediction, then one Krawczyk test.
+
+    x0 is the prediction (with PV/reference set points fixed). newton_steps Newton steps give the
+    center x1. The Jacobian is factored at x1, s1 = -J(x1)^-1 F(x1) is computed, and the Krawczyk
+    operator
+
+        K(X) = x1 + s1 + (I - A J(X))(X - x1),   A = the LU factorization at x1,
+
+    is evaluated on the box X = x1 +- r with r_i = kappa * |s1_i| + floor. If K(X) lies strictly
+    inside X, the Krawczyk theorem gives a unique true AC power-flow solution in X. The Jacobian
+    is enclosed over the whole box (the mean-value/slope form), not only at x1.
+
+    Cost: newton_steps + 1 sparse LU factorizations, one interval residual evaluation, two
+    interval Jacobian evaluations, and one validated linear solve. No Newton iteration to
+    convergence is needed, and the result is a proof rather than a tolerance test.
+
+    Returns (out, box). out carries the verdict CERTIFIED or REJECTED with a reason, the radius in
+    pu (magnitudes) and degrees (angles), the distance of the box from the prediction, the
+    inclusion margin, factorization count, and (if certified) limit margins over the box. box has
+    per-bus bounds for audits, or None on rejection.
+    """
+    setup = _krawczyk_setup(net, Vm_pred, Va_pred, newton_steps, st)
+    if setup["rejected"]:
+        return setup["out"], None
+    return _krawczyk_test(net, setup, kappa, floor, form, st)
+
+
+def newton_krawczyk_certify_grid(net, Vm_pred, Va_pred, kappas=(2.0, 4.0, 8.0, 16.0),
+                                 floors=(1e-8, 1e-6, 1e-4), newton_steps=1,
+                                 form="mean_value", st=Settings()):
+    """Sweep kappa and floor on one shared setup. Returns {(kappa, floor): (out, box)}.
+
+    Identical results to calling newton_krawczyk_certify at each setting, but the factorizations
+    are done once, which is most of the cost.
+    """
+    setup = _krawczyk_setup(net, Vm_pred, Va_pred, newton_steps, st)
+    res = {}
+    for kappa in kappas:
+        for floor in floors:
+            if setup["rejected"]:
+                out = dict(setup["out"])
+                out.update(kappa=float(kappa), floor=float(floor), form=form)
+                res[(float(kappa), float(floor))] = (out, None)
+            else:
+                res[(float(kappa), float(floor))] = _krawczyk_test(
+                    net, setup, float(kappa), float(floor), form, st)
+    return res
+
 
 def box_contains(box, Vm_true, Va_true):
     """Audit helper: does the final certified box contain the stored solution?

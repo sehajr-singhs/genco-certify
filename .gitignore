@@ -7,3 +7,5 @@ RESULT.md
 *.aux
 *.log
 *.out
+kaggle/pkg/
+smoke.json
